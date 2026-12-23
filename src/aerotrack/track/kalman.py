@@ -63,6 +63,19 @@ class KalmanBoxFilter:
         Q = np.einsum("ni,ij->nij", q, np.eye(2 * NDIM))
         return mean @ self.F.T, self.F @ cov @ self.F.T + Q
 
+    @staticmethod
+    def warp(mean: np.ndarray, cov: np.ndarray, m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Express N states in the pixels of a camera that moved by the similarity `m` (2 x 3):
+        centres and their velocities follow it, heights and theirs scale with it, aspect
+        ratios stay. Linear in the state, so the covariance follows exactly (A P A^T)."""
+        rot, scale = m[:, :2], np.sqrt(abs(np.linalg.det(m[:, :2])))
+        block = np.diag([1.0, 1.0, 1.0, scale])
+        block[:2, :2] = rot
+        A = np.kron(np.eye(2), block)  # the same block for positions and velocities
+        mean = mean @ A.T
+        mean[:, :2] += m[:, 2]
+        return mean, A @ cov @ A.T
+
     def update(self, mean: np.ndarray, cov: np.ndarray, z: np.ndarray
                ) -> tuple[np.ndarray, np.ndarray]:
         """Correct one track (8,), (8, 8) with its matched measurement (4,)."""
