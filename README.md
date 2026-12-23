@@ -6,12 +6,11 @@
 embedded latency budget.** The deliverable is not a model but a measured trade-off: how
 much accuracy each optimisation costs or buys at 25 FPS, batch 1, on a given device.
 
-https://github.com/user-attachments/assets/7ec07dcf-b21e-43b1-808b-7e57c6d5f282
+<img src="docs/presentation.webp" alt="30-second presentation: tracked drone footage, the Python and C++ pipelines racing on the same clock, and detection accuracy before and after fine-tuning" width="960">
 
-*45 s demo: YOLO26n @ 1280 + ByteTrack on four VisDrone-MOT test-dev clips the detector
-never saw. The per-frame latency is measured on an Apple M3 Pro (MPS), and the closing
-numbers come from [`reports/`](reports). Rendered by `make demo`
-([how](DECISIONS.md#demo-video-week-12)).*
+<sub>The project in 30 seconds. The footage is VisDrone-MOT test-dev, never seen by the detector, tracked by
+YOLO26n @ 1280 + ByteTrack; the numbers come from [`reports/`](reports). The longer 45 s demo is rendered by `make demo`
+([how](DECISIONS.md#demo-video-week-12)).</sub>
 
 ## Highlights
 
