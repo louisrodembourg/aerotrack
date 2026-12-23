@@ -51,7 +51,7 @@ Hollow: P2 head, or 2x2 tiling of the 640 model.</sub>
 | Tracking | ByteTrack with a Kalman filter written from scratch, checked against Ultralytics; tracker thresholds tuned on sequences held out from both training and test; hybrid keyframe mode for CPU |
 | Deployment | ONNX Runtime, TensorRT FP16 / INT8 (PTQ), a C++ runtime with a CUDA preprocessing kernel and ByteTrack ported to C++ (pybind11), tested equal to the Python reference |
 | Evaluation | COCO mAP and TrackEval (HOTA, MOTA, IDF1); per-stage latency, device-synchronised, with the device, runtime versions and power state recorded |
-| Infrastructure | Every number from a tracked run (config, commit + diff, seed, environment); remote training and benchmarks on Kaggle's free T4s driven from the CLI; locked environment shared by macOS (MPS) and Linux (CUDA); 126 tests run without any dataset, on Linux and macOS in CI |
+| Infrastructure | Every number from a tracked run (config, commit + diff, seed, environment); remote training and benchmarks on Kaggle's free T4s driven from the CLI; locked environment shared by macOS (MPS) and Linux (CUDA); 126 tests run without any dataset, in CI on x86-64 and arm64 Linux |
 
 ```mermaid
 flowchart LR

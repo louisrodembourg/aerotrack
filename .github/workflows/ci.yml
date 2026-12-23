@@ -17,9 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The two platforms of the lockfile. They also cover both vector paths of cpp/:
-        # AVX on x86-64, NEON on arm64.
-        os: [ubuntu-24.04, macos-15]
+        # Both vector paths of cpp/: SSE / AVX on x86-64, NEON on arm64 (as on a Jetson or a
+        # Mac). No macOS job: its runners were unavailable for 15 minutes, then the job failed.
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -32,21 +32,18 @@ jobs:
           enable-cache: true
           cache-suffix: ${{ matrix.os }}
       - name: Install the locked environment
+        # The lock pins CUDA wheels on Linux (~5 GB) and the runners have no GPU: the locked
+        # Linux versions, torch and torchvision from their CPU build, no NVIDIA package. The
+        # platform markers are dropped so that arm64 gets the same versions as x86-64.
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            # The lock pins CUDA wheels on Linux (~5 GB). The runner has no GPU: same locked
-            # versions, torch and torchvision from their CPU build, no NVIDIA package.
-            uv export --frozen --no-hashes --no-emit-project --no-annotate --quiet \
-              | grep -vE '^(nvidia-(cu|nccl|nvjitlink|nvshmem|nvtx)|cuda-|triton)' \
-              | sed 's/+cu126/+cpu/' > "$RUNNER_TEMP/requirements.txt"
-            uv venv
-            uv pip install -r "$RUNNER_TEMP/requirements.txt" pytest-cov \
-              --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
-            uv pip install --no-deps -e .
-          else
-            uv sync --frozen
-            uv pip install pytest-cov
-          fi
+          uv export --frozen --no-hashes --no-emit-project --no-annotate --quiet \
+            | grep "== 'linux'" \
+            | grep -vE '^(nvidia-(cu|nccl|nvjitlink|nvshmem|nvtx)|cuda-|triton)' \
+            | sed -e 's/ ;.*//' -e 's/+cu126/+cpu/' > "$RUNNER_TEMP/requirements.txt"
+          uv venv
+          uv pip install -r "$RUNNER_TEMP/requirements.txt" pytest-cov \
+            --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
+          uv pip install --no-deps -e .
       - name: Cache the YOLO26n checkpoint used by the detector tests
         uses: actions/cache@v4
         with:
