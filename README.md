@@ -237,6 +237,13 @@ HOTA, MOTA, IDF1, IDSW on the 12 sequences unseen by the detector:
 | n1280-python | tensorrt fp16 | Tesla T4 | TRT 10.16.1.11 | 3.8 | 23.8 | 26.6 | 40.7 | 70.3 | 42.0 (median) | yes |
 | n1280-cpp | cpp fp16 | Tesla T4 | GNU 13.3.0, TRT 10.16.1.11 | 0.2 | 6.9 | 7.0 | 7.5 | 9.1 | 145.5 (median) | yes |
 
+#### w11-degradations ([full report](reports/w11-degradations/results.md))
+
+| Model | clean | motion_blur length=5 | motion_blur length=11 | motion_blur length=21 | noise sigma=5 | noise sigma=15 | noise sigma=30 | jpeg quality=50 | jpeg quality=20 | jpeg quality=10 | low_light gain=0.5 | low_light gain=0.25 | low_light gain=0.1 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| n640 | 14.2 | 13.8 (-3 %) | 8.8 (-38 %) | 2.6 (-82 %) | 13.5 (-5 %) | 9.3 (-34 %) | 4.2 (-70 %) | 12.8 (-10 %) | 12.9 (-9 %) | 10.7 (-24 %) | 13.1 (-8 %) | 10.4 (-26 %) | 5.5 (-61 %) |
+| n1280 | 22.5 | 18.3 (-19 %) | 9.0 (-60 %) | 2.3 (-90 %) | 21.5 (-5 %) | 13.2 (-41 %) | 4.7 (-79 %) | 18.9 (-16 %) | 17.6 (-22 %) | 11.1 (-51 %) | 21.5 (-5 %) | 18.4 (-18 %) | 10.6 (-53 %) |
+
 #### w11-uavdt-transfer ([full report](reports/w11-uavdt-transfer/results.md))
 
 | Model | all | altitude=high | altitude=low | altitude=medium | long_term=false | long_term=true | view=bird | view=front | view=side | weather=daylight | weather=fog | weather=night |
