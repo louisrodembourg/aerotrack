@@ -5,6 +5,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -18,6 +19,7 @@
 
 namespace py = pybind11;
 using Image = py::array_t<uint8_t, py::array::c_style | py::array::forcecast>;
+using Output = py::array_t<uint8_t, py::array::c_style>;  // written in place: never a copy
 using Raw = py::array_t<float, py::array::c_style | py::array::forcecast>;
 using Doubles = py::array_t<double, py::array::c_style | py::array::forcecast>;
 
@@ -42,22 +44,27 @@ py::array_t<double> tracks(const std::vector<double>& rows) {
 }  // namespace
 
 PYBIND11_MODULE(aerotrack_cpp, m) {
-  m.def("letterbox", [](const Image& img, int size) {
+  // `scalar` selects the plain-loop reference the vectorised resize is tested against;
+  // `out` reuses a buffer, as the runtime does with its pinned one.
+  m.def("letterbox", [](const Image& img, int size, bool scalar, std::optional<Output> out) {
     check_bgr(img);
-    py::array_t<uint8_t> out({py::ssize_t{size}, py::ssize_t{size}, py::ssize_t{3}});
+    Output dst = out ? *out : Output({py::ssize_t{size}, py::ssize_t{size}, py::ssize_t{3}});
+    if (dst.ndim() != 3 || dst.shape(0) != size || dst.shape(1) != size || dst.shape(2) != 3)
+      throw std::invalid_argument("out must be size x size x 3");
     aerotrack::letterbox(img.data(), static_cast<int>(img.shape(0)),
-                         static_cast<int>(img.shape(1)), size, out.mutable_data());
-    return out;
-  }, py::arg("img"), py::arg("size"));
+                         static_cast<int>(img.shape(1)), size, dst.mutable_data(), scalar);
+    return dst;
+  }, py::arg("img"), py::arg("size"), py::arg("scalar") = false,
+     py::arg("out").noconvert() = py::none());
 
   m.def("postprocess", [](const Raw& raw, int size, int h0, int w0, float conf, double iou,
-                          int max_det) {
+                          int max_det, bool scalar) {
     if (raw.ndim() != 2) throw std::invalid_argument("expected (4 + nc) x anchors");
     return detections(aerotrack::postprocess(raw.data(), static_cast<int>(raw.shape(0)),
                                              static_cast<int>(raw.shape(1)), size, h0, w0,
-                                             conf, iou, max_det));
+                                             conf, iou, max_det, scalar));
   }, py::arg("raw"), py::arg("size"), py::arg("h0"), py::arg("w0"), py::arg("conf"),
-     py::arg("iou"), py::arg("max_det"));
+     py::arg("iou"), py::arg("max_det"), py::arg("scalar") = false);
 
   m.def("linear_sum_assignment", [](const Doubles& cost) {
     if (cost.ndim() != 2) throw std::invalid_argument("expected a 2-D cost matrix");

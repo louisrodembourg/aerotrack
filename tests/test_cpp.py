@@ -65,6 +65,36 @@ def test_letterbox_matches_ultralytics(cpp, h, w, size):
     assert (out != exact).mean() < 0.005
 
 
+@pytest.mark.parametrize("size", [32, 640])
+def test_vectorised_letterbox_equals_the_plain_loops(cpp, size):
+    """Byte for byte, on shapes that end the vector loop early (1 to 9 px wide) as well as on
+    ordinary frames; and nothing is left unwritten in a reused output buffer."""
+    rng = np.random.default_rng(size)
+    shapes = [(h, w) for h in (1, 2, 7, 31, 200) for w in (*range(1, 10), 33, 200)]
+    for h, w in [*shapes, (765, 1360), (1080, 1920), (540, 960)]:
+        img = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        ref = cpp.letterbox(img, size, scalar=True)
+        out = rng.integers(0, 256, (size, size, 3), dtype=np.uint8)  # dirty buffer
+        assert cpp.letterbox(img, size, out=out) is out
+        np.testing.assert_array_equal(out, ref, err_msg=f"{h}x{w}")
+
+
+@pytest.mark.parametrize("iou", [0.45, 0.5, 0.7])
+def test_vectorised_nms_equals_the_plain_loop(cpp, iou):
+    """Same rows, same order, bit for bit; pairs whose IoU is exactly the threshold included."""
+    rng = np.random.default_rng(3)
+    for objects in (1, 20, 300):
+        n = 8 * objects + 5
+        raw = np.zeros((14, n), np.float32)
+        centers = rng.integers(20, 620, (objects, 2))
+        raw[:2] = (centers[rng.integers(0, objects, n)] + rng.integers(-3, 4, (n, 2))).T
+        raw[2:4] = rng.integers(4, 40, (2, n))  # integer boxes: many exact ratios (1/2, ...)
+        raw[4 + rng.integers(0, 10, n), np.arange(n)] = rng.uniform(0.01, 1, n)
+        out, ref = (cpp.postprocess(raw, 640, 765, 1360, 0.05, iou, 500, scalar=s)
+                    for s in (False, True))
+        np.testing.assert_array_equal(out, ref)
+
+
 @pytest.mark.parametrize("nms", ["torchvision", "ultralytics"])
 def test_postprocess_matches_python_on_clustered_boxes(cpp, nms, monkeypatch):
     """Many overlapping candidates per object, of several classes: NMS decides a lot.
@@ -135,6 +165,12 @@ def test_linear_sum_assignment_matches_scipy(cpp):
             np.testing.assert_array_equal(c, cols)
 
 
+def _assert_same_tracks(py: np.ndarray, cc: np.ndarray, frame: int) -> None:
+    assert py.shape == cc.shape, f"frame {frame}"
+    np.testing.assert_array_equal(cc[:, 4:], py[:, 4:])  # track ids, scores, classes
+    np.testing.assert_allclose(cc[:, :4], py[:, :4], rtol=0, atol=1e-6)
+
+
 @pytest.mark.parametrize("seed", range(4))
 @pytest.mark.parametrize("params", [{}, {"high": 0.5, "new": 0.6, "low": 0.05, "match": 0.9}])
 def test_bytetrack_matches_python(cpp, seed, params):
@@ -149,8 +185,31 @@ def test_bytetrack_matches_python(cpp, seed, params):
             a, b = py.predict_only(), cc.predict_only()
         else:
             a, b = py.update(dets), cc.update(dets)
-        assert a.shape == b.shape, f"frame {f}"
-        np.testing.assert_array_equal(b[:, 4], a[:, 4])  # track ids
-        np.testing.assert_array_equal(b[:, 5], a[:, 5])  # scores
-        np.testing.assert_array_equal(b[:, 6], a[:, 6])  # classes
-        np.testing.assert_allclose(b[:, :4], a[:, :4], rtol=0, atol=1e-6)
+        _assert_same_tracks(a, b, f)
+
+
+def test_bytetrack_matches_python_on_awkward_input(cpp):
+    """Random thresholds and buffers (0 included), with empty frames, zero-width boxes and NaN
+    scores mixed in: both trackers must drop, lose and restart the same tracks."""
+    from aerotrack.track.bytetrack import ByteTrack
+    from tests.fixtures.synthetic import tracking_scene
+
+    for seed in range(40):
+        rng = np.random.default_rng(1000 + seed)
+        high = float(rng.choice([0.25, 0.5, 0.6]))
+        params = {"high": high, "new": high + float(rng.choice([0, 0.1])),
+                  "low": float(rng.choice([0.05, 0.1])), "match": float(rng.choice([0.7, 0.9])),
+                  "buffer": int(rng.choice([0, 1, 3, 30])), "fuse_score": bool(rng.random() < 0.5)}
+        py, cc = ByteTrack(**params), cpp.ByteTrack(**params)
+        for f, dets in enumerate(tracking_scene(seed, frames=60, n=int(rng.integers(1, 30)))):
+            kind = rng.choice(["plain", "empty", "flat", "nan", "predict"], p=[.6, .1, .1, .1, .1])
+            if kind == "predict":
+                _assert_same_tracks(py.predict_only(), cc.predict_only(), f)
+                continue
+            if kind == "empty":
+                dets = np.zeros((0, 6))
+            elif kind == "flat":
+                dets[::3, 2] = dets[::3, 0]
+            elif kind == "nan":
+                dets[::4, 4] = np.nan
+            _assert_same_tracks(py.update(dets), cc.update(dets), f)
