@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The two platforms of the lockfile. They also cover both vector paths of cpp/:
+        # AVX on x86-64, NEON on arm64.
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      WANDB_MODE: disabled
+      UV_LINK_MODE: copy
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+          cache-suffix: ${{ matrix.os }}
+      - name: Install the locked environment
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            # The lock pins CUDA wheels on Linux (~5 GB). The runner has no GPU: same locked
+            # versions, torch and torchvision from their CPU build, no NVIDIA package.
+            uv export --frozen --no-hashes --no-emit-project --no-annotate --quiet \
+              | grep -vE '^(nvidia-(cu|nccl|nvjitlink|nvshmem|nvtx)|cuda-|triton)' \
+              | sed 's/+cu126/+cpu/' > "$RUNNER_TEMP/requirements.txt"
+            uv venv
+            uv pip install -r "$RUNNER_TEMP/requirements.txt" pytest-cov \
+              --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
+            uv pip install --no-deps -e .
+          else
+            uv sync --frozen
+            uv pip install pytest-cov
+          fi
+      - name: Cache the YOLO26n checkpoint used by the detector tests
+        uses: actions/cache@v4
+        with:
+          path: weights
+          key: yolo26n-v1
+      - name: Lint
+        run: uv run --no-sync ruff check .
+      - name: Tests, C++ runtime included
+        run: uv run --no-sync pytest -q --cov=aerotrack --cov-report=term

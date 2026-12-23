@@ -270,6 +270,12 @@ def readme_section(reports_dir: Path = REPORTS_DIR) -> str:
     for path in sorted(reports_dir.glob("*/results.json")):
         payload = json.loads(path.read_text())
         rel = path.parent.relative_to(reports_dir.parent)
+        if payload.get("kind") == "host":
+            from aerotrack.eval.host_bench import host_table  # noqa: PLC0415  # imports cv2, torch
+
+            blocks.append(f"#### {payload['name']} ([full report]({rel}/results.md))\n\n"
+                          f"{host_table(payload)}\n")
+            continue
         if payload.get("kind") == "tuning":
             best = "\n".join(f"- {r['model']}: " + ", ".join(
                 f"{k}={v}" for k, v in r["best"]["tracker"].items() if k != "type") +

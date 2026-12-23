@@ -13,14 +13,19 @@ make data          # download + convert + viz + TrackEval self-check, all datase
 make data-min      # VisDrone-DET only (enough for smoke and baseline)
 make smoke         # ~1 min training + eval on 100 images, local device
 make baseline      # COCO YOLO zero-shot on VisDrone-DET val, then README table
-make test          # offline tests; `uv run pytest --run-network` adds network tests
+make test          # no dataset needed, fetches yolo26n.pt once; `uv run pytest --run-network` adds one test
 make lint
 uv run aerotrack --help
 scripts/remote_train.sh configs/train/<cfg>.yaml [--set key=value]   # CUDA box
 uv run aerotrack kaggle push <cfg> [<cfg2>] --slug <slug> [--suffix probe] [--dry-run]
 uv run aerotrack kaggle push <cfg> --slug <slug> --resume <run-id>   # continue an interrupted run
-make w3-eval | w4-eval | w4-p2-eval | w5-sahi-eval | w6-track-eval | w6-track-tuned-eval | w6-keyframe-eval   #
-make w6-track-tune   # tracker thresholds on MOT sequences unseen by the detector (never test-dev) evaluate a week's pulled runs on test-dev, then README
+make w3-eval         # evaluate a week's pulled runs on test-dev, then README; also w4-eval, w4-p2-eval,
+                     # w5-sahi-eval, w5-cp-eval, w6-track-eval, w6-track-tuned-eval, w6-keyframe-eval,
+                     # w11-transfer-eval, w11-degrade-eval, w12-camera-motion-eval
+make w6-track-tune   # tracker thresholds on MOT sequences unseen by the detector (never test-dev)
+make w12-camera-motion-tune   # the same protocol, with and without camera-motion compensation
+make bench-host      # C++ letterbox and NMS on this CPU; needs no data
+make figure          # README accuracy / latency figure, from reports/
 uv run aerotrack kaggle push configs/eval/w8_tensorrt.yaml --slug aerotrack-w8-trt   # TensorRT: Kaggle only
 uv run aerotrack build-cpp   # C++ runtime -> cpp/build/ (host stages only on the Mac)
 uv run aerotrack kaggle push configs/eval/w9_cpp.yaml --slug aerotrack-w9-cpp      # C++ vs Python, T4
@@ -57,6 +62,9 @@ uv run aerotrack kaggle status|pull <slug>                           # Kaggle 2 
   the checkpoint. Val numbers from training are monitoring only.
 - **Which MOT sequences the detector saw** comes from the committed
   `configs/data/visdrone_det_videos.txt`, never from the DET data a machine happens to hold.
+- **README headlines are tested.** `tests/test_reports.py` recomputes each headline number from
+  `reports/`; a new claim goes there with its source, and the results block must be current.
+- **C++ host code keeps its plain loop.** A vectorised stage must equal it byte for byte.
 - **Tests never write to `data/`**: an autouse fixture redirects paths to tmp and fails if
   `data/processed` changed. Synthetic data generators live in `tests/fixtures/` only.
 
@@ -69,14 +77,14 @@ src/aerotrack/
   inference.py  Detector (torch | onnxruntime | tensorrt | cpp)
   cpp_runtime.py  builds / loads the C++ module
   eval/       detection (COCO), latency, tracking (TrackEval), harness, track_harness, report
-  track/      Kalman filter (from scratch), ByteTrack, TrackingPipeline (keyframe mode)
+  track/      Kalman filter (from scratch), ByteTrack, camera motion, TrackingPipeline (keyframe mode)
+  remote/     Kaggle launcher (kernel template + push/status/pull)
   train.py    Ultralytics training with masked dataset + tracked run
   experiments.py, runtime/ (device, env fingerprint, git, seed), ultra.py
 demo/         Remotion project for the README video (reads demo/public/demo.json)
 cpp/          C++ runtime: letterbox (host or GPU), TensorRT, NMS, ByteTrack (pybind11
               module aerotrack_cpp); TensorRT parts build on Linux + NVIDIA only
 docker/       Dockerfile.cuda
-  remote/     Kaggle launcher (kernel template + push/status/pull)
 scripts/      remote_train.sh
 reports/      generated reports (committed); viz/ is git-ignored (dataset images)
 ```
