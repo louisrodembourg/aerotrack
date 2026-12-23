@@ -1,4 +1,4 @@
-.PHONY: demo w11-transfer-eval w11-degrade-eval cpp w5-cp-eval w3-eval w4-eval w4-p2-eval w5-sahi-eval w6-track-eval w6-track-tune w6-track-tuned-eval w6-keyframe-eval setup data data-det data-mot data-uavdt data-min viz check-data test lint smoke baseline readme docker-build help
+.PHONY: demo figure bench-host w12-camera-motion-tune w12-camera-motion-eval w11-transfer-eval w11-degrade-eval cpp w5-cp-eval w3-eval w4-eval w4-p2-eval w5-sahi-eval w6-track-eval w6-track-tune w6-track-tuned-eval w6-keyframe-eval setup data data-det data-mot data-uavdt data-min viz check-data test lint smoke baseline readme docker-build help
 
 RUN := uv run
 CLI := $(RUN) aerotrack
@@ -7,7 +7,7 @@ KEEP_AWAKE := $(if $(filter Darwin,$(shell uname -s)),caffeinate -i,)
 EVAL := $(KEEP_AWAKE) $(CLI) evaluate
 
 help:  ## list targets
-	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-24s %s\n", $$1, $$2}'
 
 setup:  ## install the locked environment (macOS arm64 or Linux x86_64)
 	uv sync --frozen
@@ -35,7 +35,7 @@ check-data:  ## converted MOT ground truth, scored by TrackEval as a tracker, mu
 	$(CLI) data check-trackeval visdrone_mot --split val
 	$(CLI) data check-trackeval uavdt --split test
 
-test:  ## offline unit tests (add --run-network for the Ultralytics consistency test)
+test:  ## unit tests, no dataset needed (the first run fetches yolo26n.pt; --run-network adds one)
 	$(RUN) pytest -q
 
 w11-transfer-eval:  ## week 11: VisDrone detectors on UAVDT test, by attribute, then README
@@ -46,6 +46,18 @@ w11-degrade-eval:  ## week 11: synthetic degradations on VisDrone-DET test-dev, 
 	$(EVAL) configs/eval/w11_degradations.yaml
 	$(CLI) readme-table
 
+w12-camera-motion-tune:  ## camera-motion compensation on the tuning sequences (not test-dev), then README
+	$(KEEP_AWAKE) $(CLI) tune-tracker configs/tune/w12_camera_motion.yaml
+	$(CLI) readme-table
+
+w12-camera-motion-eval:  ## camera-motion compensation on VisDrone-MOT test-dev, latency included, then README
+	$(EVAL) configs/eval/w12_camera_motion.yaml
+	$(CLI) readme-table
+
+bench-host: cpp  ## C++ letterbox and NMS on this machine's CPU, vs plain loops and OpenCV (no data)
+	$(CLI) bench-host
+	$(CLI) readme-table
+
 demo:  ## README demo video: tracked export of the clips, then Remotion render -> demo/out/
 	$(KEEP_AWAKE) $(CLI) demo-export configs/demo/video.yaml
 	cd demo && npm ci && npm run render && npm run render:github
@@ -54,7 +66,7 @@ cpp:  ## build the C++ runtime (cpp/build/); TensorRT only where its wheel is in
 	$(CLI) build-cpp
 
 lint:
-	$(RUN) ruff check src tests
+	$(RUN) ruff check .
 
 smoke:  ## ~1 min: short training + evaluation on 100 images, on the local device
 	$(CLI) train configs/train/smoke.yaml
@@ -80,7 +92,7 @@ w5-sahi-eval:  ## week 5: tiled (SAHI-style) inference vs a 1280 input on test-d
 	$(EVAL) configs/eval/w5_sahi.yaml
 	$(CLI) readme-table
 
-w6-track-eval:  ## week 6: ByteTrack on VisDrone-MOT val behind each detector, end-to-end latency, then README
+w6-track-eval:  ## week 6: ByteTrack on VisDrone-MOT test-dev behind each detector, end-to-end latency, then README
 	$(EVAL) configs/eval/w6_bytetrack.yaml
 	$(CLI) readme-table
 
@@ -102,6 +114,9 @@ w5-cp-eval:  ## week 5: copy-paste of rare small objects vs plain, 640 and 1280,
 
 readme:  ## regenerate README results from tracked reports
 	$(CLI) readme-table
+
+figure:  ## redraw the README accuracy / latency figure from tracked reports
+	$(CLI) tradeoff-figure
 
 docker-build:  ## CUDA training image (linux/amd64; builds under emulation on Apple Silicon)
 	docker buildx build --platform linux/amd64 -f docker/Dockerfile.cuda -t aerotrack:cuda --load .

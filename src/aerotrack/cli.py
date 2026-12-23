@@ -135,6 +135,16 @@ def build_cpp(
     typer.echo(f"aerotrack_cpp: {cpp.compiler}, TensorRT {'on' if cpp.with_tensorrt else 'off'}")
 
 
+@app.command("bench-host")
+def bench_host(
+    iters: Annotated[int, typer.Option(help="Timed calls per variant")] = 300,
+) -> None:
+    """Time the C++ host stages (letterbox, NMS) on this machine's CPU; no dataset, no GPU."""
+    from aerotrack.eval.host_bench import run_host_bench  # noqa: PLC0415
+
+    run_host_bench(iters=iters)
+
+
 kaggle_app = typer.Typer(no_args_is_help=True, help="Train on Kaggle's free GPUs (push, status, pull).")
 app.add_typer(kaggle_app, name="kaggle")
 
@@ -192,6 +202,16 @@ def readme_table(
     from aerotrack.eval.report import update_readme  # noqa: PLC0415
 
     update_readme(readme)
+
+
+@app.command("tradeoff-figure")
+def tradeoff_figure() -> None:
+    """Redraw the README's accuracy / latency figure from tracked reports only."""
+    from aerotrack.eval.harness import project_config  # noqa: PLC0415
+    from aerotrack.eval.tradeoff import draw_all  # noqa: PLC0415
+
+    for path in draw_all(project_config()["budget_fps"]):
+        typer.echo(path)
 
 
 if __name__ == "__main__":
