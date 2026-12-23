@@ -4,6 +4,11 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace aerotrack {
 
@@ -12,6 +17,7 @@ namespace {
 constexpr float kMaxWh = 7680.f;  // Ultralytics: class offset for class-aware NMS
 constexpr int kMaxNms = 30000;    // Ultralytics: candidates kept before NMS
 constexpr uint8_t kPad = 114;
+constexpr int kCn = 3;  // BGR
 
 // Python's round(): half to even, as std::nearbyint in the default rounding mode.
 int py_round(double v) { return static_cast<int>(std::nearbyint(v)); }
@@ -62,58 +68,145 @@ ResizeTaps resize_taps(int sh, int sw, int dh, int dw) {
   return t;
 }
 
-void resize_linear(const uint8_t* src, int sh, int sw, uint8_t* dst, int dh, int dw) {
-  constexpr int cn = 3;
-  const ResizeTaps t = resize_taps(sh, sw, dh, dw);
+namespace {
 
-  // Each horizontally resized source row is computed once and kept while rows need it.
-  std::vector<int> rows(2 * dw * cn);
+// One source row resized horizontally: 3 x dw sums s[x0] * ax0 + s[x1] * ax1, unrounded.
+void hresize_row_scalar(const uint8_t* s, const ResizeTaps& t, int from, int dw, int* d) {
+  for (int dx = from; dx < dw; ++dx)
+    for (int c = 0; c < kCn; ++c)
+      d[dx * kCn + c] = s[t.x0[dx] * kCn + c] * t.ax0[dx] + s[t.x1[dx] * kCn + c] * t.ax1[dx];
+}
+
+// The same sums with one 4-lane multiply-add per output pixel: bytes are paired per channel,
+// (left, right), and multiplied by the pair of weights. SSE4.1 on x86, NEON on Arm (Jetson,
+// Mac), the plain loop elsewhere.
+void hresize_row(const uint8_t* s, const ResizeTaps& t, int sw, int dw, int* d) {
+  int dx = 0;
+#if defined(__SSE4_1__) || defined(__ARM_NEON)
+  // Each step loads 8 bytes at the left tap and stores 4 ints, the last one overwritten by
+  // the next pixel. Both must stay inside the row: the plain loop finishes it.
+  const int last_load = sw * kCn - 8;
+#if defined(__SSE4_1__)
+  const __m128i pair = _mm_setr_epi8(0, -1, 3, -1, 1, -1, 4, -1, 2, -1, 5, -1, -1, -1, -1, -1);
+  for (; dx < dw - 1 && t.x0[dx] * kCn <= last_load; ++dx) {
+    __m128i px = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(s + t.x0[dx] * kCn));
+    __m128i w = _mm_set1_epi32((static_cast<int>(t.ax1[dx]) << 16) | t.ax0[dx]);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(d + dx * kCn),
+                     _mm_madd_epi16(_mm_shuffle_epi8(px, pair), w));
+  }
+#else
+  for (; dx < dw - 1 && t.x0[dx] * kCn <= last_load; ++dx) {
+    int16x8_t px = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(s + t.x0[dx] * kCn)));
+    int16x4_t left = vget_low_s16(px), right = vget_low_s16(vextq_s16(px, px, 3));
+    vst1q_s32(d + dx * kCn, vmlal_n_s16(vmull_n_s16(left, t.ax0[dx]), right, t.ax1[dx]));
+  }
+#endif
+#endif
+  hresize_row_scalar(s, t, dx, dw, d);
+}
+
+template <typename HRow>
+void resize_rows(const uint8_t* src, int sw, const ResizeTaps& t, uint8_t* dst, int stride, int dh,
+                 int dw, HRow hrow) {
+  // Each horizontally resized source row is computed once and kept while rows need it:
+  // two slots, the bottom row of one output row is often the top row of the next.
+  const int n = dw * kCn;
+  std::vector<int> buf(2 * static_cast<size_t>(n));
+  int* slot[2] = {buf.data(), buf.data() + n};
   int cached[2] = {-1, -1};
-  auto hrow = [&](int sy, int slot) {
-    if (cached[slot] == sy) return;
-    const uint8_t* s = src + sy * sw * cn;
-    int* d = rows.data() + slot * dw * cn;
-    for (int dx = 0; dx < dw; ++dx)
-      for (int c = 0; c < cn; ++c)
-        d[dx * cn + c] = s[t.x0[dx] * cn + c] * t.ax0[dx] + s[t.x1[dx] * cn + c] * t.ax1[dx];
-    cached[slot] = sy;
-  };
-
   for (int dy = 0; dy < dh; ++dy) {
-    int y0 = t.y0[dy], y1 = t.y1[dy];
-    // Two slots; swap rather than recompute when the previous bottom row becomes the top.
-    if (cached[1] == y0 && cached[0] != y0) {
-      std::swap_ranges(rows.begin(), rows.begin() + dw * cn, rows.begin() + dw * cn);
+    const int y[2] = {t.y0[dy], t.y1[dy]};
+    if (cached[1] == y[0] && cached[0] != y[0]) {
+      std::swap(slot[0], slot[1]);
       std::swap(cached[0], cached[1]);
     }
-    hrow(y0, 0);
-    hrow(y1, 1);
-    const int* s0 = rows.data();
-    const int* s1 = rows.data() + dw * cn;
-    uint8_t* d = dst + dy * dw * cn;
-    for (int x = 0; x < dw * cn; ++x)
-      d[x] = static_cast<uint8_t>(resize_round(s0[x] * t.by0[dy] + s1[x] * t.by1[dy]));
+    for (int k = 0; k < 2; ++k)
+      if (cached[k] != y[k]) {
+        hrow(src + static_cast<size_t>(y[k]) * sw * kCn, slot[k]);
+        cached[k] = y[k];
+      }
+    const int *__restrict__ s0 = slot[0], *__restrict__ s1 = slot[1];
+    uint8_t* __restrict__ d = dst + static_cast<size_t>(dy) * stride;
+    const int b0 = t.by0[dy], b1 = t.by1[dy];
+    for (int x = 0; x < n; ++x)  // vectorised by the compiler
+      d[x] = static_cast<uint8_t>(resize_round(s0[x] * b0 + s1[x] * b1));
   }
 }
 
-void letterbox(const uint8_t* src, int h, int w, int size, uint8_t* dst) {
-  constexpr int cn = 3;
-  Letterbox lb = letterbox_params(h, w, size);
-  std::memset(dst, kPad, static_cast<size_t>(size) * size * cn);
-  std::vector<uint8_t> resized;
-  const uint8_t* img = src;
-  if (lb.new_w != w || lb.new_h != h) {
-    resized.resize(static_cast<size_t>(lb.new_w) * lb.new_h * cn);
-    resize_linear(src, h, w, resized.data(), lb.new_h, lb.new_w);
-    img = resized.data();
-  }
-  for (int y = 0; y < lb.new_h; ++y)
-    std::memcpy(dst + ((y + lb.top) * size + lb.left) * cn, img + y * lb.new_w * cn,
-                static_cast<size_t>(lb.new_w) * cn);
+}  // namespace
+
+void resize_linear(const uint8_t* src, int sh, int sw, uint8_t* dst, int stride, int dh, int dw,
+                   bool scalar) {
+  const ResizeTaps t = resize_taps(sh, sw, dh, dw);
+  if (scalar)
+    resize_rows(src, sw, t, dst, stride, dh, dw,
+                [&](const uint8_t* s, int* d) { hresize_row_scalar(s, t, 0, dw, d); });
+  else
+    resize_rows(src, sw, t, dst, stride, dh, dw,
+                [&](const uint8_t* s, int* d) { hresize_row(s, t, sw, dw, d); });
 }
+
+void letterbox(const uint8_t* src, int h, int w, int size, uint8_t* dst, bool scalar) {
+  const Letterbox lb = letterbox_params(h, w, size);
+  const size_t stride = static_cast<size_t>(size) * kCn;
+  const size_t row = static_cast<size_t>(lb.new_w) * kCn, left = static_cast<size_t>(lb.left) * kCn;
+  uint8_t* img = dst + lb.top * stride + left;  // resized in place: no intermediate image
+  if (lb.new_w != w || lb.new_h != h)
+    resize_linear(src, h, w, img, static_cast<int>(stride), lb.new_h, lb.new_w, scalar);
+  else
+    for (int y = 0; y < h; ++y) std::memcpy(img + y * stride, src + y * row, row);
+  // Padding only where there is no image.
+  std::memset(dst, kPad, lb.top * stride);
+  std::memset(dst + (lb.top + lb.new_h) * stride, kPad, (size - lb.top - lb.new_h) * stride);
+  if (row < stride)
+    for (int y = lb.top; y < lb.top + lb.new_h; ++y) {
+      std::memset(dst + y * stride, kPad, left);
+      std::memset(dst + y * stride + left + row, kPad, stride - left - row);
+    }
+}
+
+namespace {
+
+struct NmsBoxes {  // sorted by descending score
+  std::vector<float> x1, y1, x2, y2, area;
+  explicit NmsBoxes(size_t m) : x1(m), y1(m), x2(m), y2(m), area(m) {}
+};
+
+// Mark every box after i whose IoU with box i exceeds `iou`.
+void suppress_scalar(const NmsBoxes& b, size_t i, double iou, int* suppressed) {
+  for (size_t j = i + 1; j < b.area.size(); ++j) {
+    if (suppressed[j]) continue;
+    float w = std::max(0.f, std::min(b.x2[i], b.x2[j]) - std::max(b.x1[i], b.x1[j]));
+    float h = std::max(0.f, std::min(b.y2[i], b.y2[j]) - std::max(b.y1[i], b.y1[j]));
+    float inter = w * h;
+    if (inter / (b.area[i] + b.area[j] - inter) > iou) suppressed[j] = 1;
+  }
+}
+
+// The same without a branch per box, so that the compiler vectorises it: skipping the boxes
+// already suppressed cost more in mispredicted branches than computing their IoU. The largest
+// float not above `iou` gives the same comparison without leaving single precision.
+// Crowded frames spend their postprocessing here (kept boxes x candidates).
+void suppress(const NmsBoxes& b, size_t i, double iou, int* __restrict__ suppressed) {
+  float thr = static_cast<float>(iou);
+  if (static_cast<double>(thr) > iou) thr = std::nextafter(thr, -1.f);
+  const float xi1 = b.x1[i], yi1 = b.y1[i], xi2 = b.x2[i], yi2 = b.y2[i], area = b.area[i];
+  const float *__restrict__ x1 = b.x1.data(), *__restrict__ y1 = b.y1.data();
+  const float *__restrict__ x2 = b.x2.data(), *__restrict__ y2 = b.y2.data();
+  const float* __restrict__ areas = b.area.data();
+  const size_t m = b.area.size();
+  for (size_t j = i + 1; j < m; ++j) {
+    float w = std::max(0.f, std::min(xi2, x2[j]) - std::max(xi1, x1[j]));
+    float h = std::max(0.f, std::min(yi2, y2[j]) - std::max(yi1, y1[j]));
+    float inter = w * h;
+    suppressed[j] |= inter / (area + areas[j] - inter) > thr;
+  }
+}
+
+}  // namespace
 
 std::vector<float> postprocess(const float* raw, int channels, int n, int size, int h0, int w0,
-                               float conf, double iou, int max_det) {
+                               float conf, double iou, int max_det, bool scalar) {
   const int nc = channels - 4;
   struct Cand {
     float x1, y1, x2, y2, score, cls;
@@ -139,26 +232,19 @@ std::vector<float> postprocess(const float* raw, int channels, int n, int size, 
 
   // torchvision.ops.nms on boxes offset by class (class-aware), float arithmetic.
   const size_t m = order.size();
-  std::vector<float> bx1(m), by1(m), bx2(m), by2(m), area(m);
+  NmsBoxes box(m);
   for (size_t k = 0; k < m; ++k) {
     const Cand& c = cand[order[k]];
     float off = c.cls * kMaxWh;
-    bx1[k] = c.x1 + off, by1[k] = c.y1 + off, bx2[k] = c.x2 + off, by2[k] = c.y2 + off;
-    area[k] = (bx2[k] - bx1[k]) * (by2[k] - by1[k]);
+    box.x1[k] = c.x1 + off, box.y1[k] = c.y1 + off, box.x2[k] = c.x2 + off, box.y2[k] = c.y2 + off;
+    box.area[k] = (box.x2[k] - box.x1[k]) * (box.y2[k] - box.y1[k]);
   }
-  std::vector<char> suppressed(m, 0);
+  std::vector<int> suppressed(m, 0);
   std::vector<int> keep;
   for (size_t i = 0; i < m && static_cast<int>(keep.size()) < max_det; ++i) {
     if (suppressed[i]) continue;
     keep.push_back(static_cast<int>(i));
-    for (size_t j = i + 1; j < m; ++j) {
-      if (suppressed[j]) continue;
-      float w = std::max(0.f, std::min(bx2[i], bx2[j]) - std::max(bx1[i], bx1[j]));
-      float h = std::max(0.f, std::min(by2[i], by2[j]) - std::max(by1[i], by1[j]));
-      float inter = w * h;
-      float ovr = inter / (area[i] + area[j] - inter);
-      if (ovr > iou) suppressed[j] = 1;
-    }
+    (scalar ? suppress_scalar : suppress)(box, i, iou, suppressed.data());
   }
 
   // scale_boxes: remove the letterbox padding, undo the per-axis gain, clip.

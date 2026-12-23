@@ -8,6 +8,7 @@ cmake_minimum_required(VERSION 3.19)
 project(aerotrack_cpp LANGUAGES CXX)
 
 option(AEROTRACK_WITH_TRT "Build the TensorRT runtime (Linux + NVIDIA only)" OFF)
+option(AEROTRACK_NATIVE "Host stages for this machine's CPU (AVX2 / AVX-512 on x86)" ON)
 set(TENSORRT_LIB_DIR "" CACHE PATH "Directory holding libnvinfer.so.10 (tensorrt_libs wheel)")
 
 set(CMAKE_CXX_STANDARD 17)
@@ -25,6 +26,14 @@ find_package(pybind11 CONFIG REQUIRED)
 pybind11_add_module(aerotrack_cpp src/bindings.cpp src/pipeline.cpp src/bytetrack.cpp)
 target_compile_definitions(aerotrack_cpp PRIVATE
   AEROTRACK_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+# No fused multiply-add: the resize taps, the Kalman filter and the IoUs then round the same
+# way on every CPU, native build or not.
+target_compile_options(aerotrack_cpp PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -ffp-contract=off>)
+# The module is always built on the machine that runs it (`aerotrack build-cpp`). Arm needs no
+# flag: NEON is part of the 64-bit baseline.
+if(AEROTRACK_NATIVE AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  target_compile_options(aerotrack_cpp PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-march=native>)
+endif()
 
 if(AEROTRACK_WITH_TRT)
   # Headers: the apt package libnvinfer-headers-dev at the wheel's exact version (the
