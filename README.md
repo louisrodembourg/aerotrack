@@ -1,5 +1,7 @@
 # aerotrack
 
+[![CI](https://github.com/louisrodembourg/aerotrack/actions/workflows/ci.yml/badge.svg)](https://github.com/louisrodembourg/aerotrack/actions/workflows/ci.yml)
+
 **Real-time detection and tracking of vehicles and pedestrians in drone video, under an
 embedded latency budget.** The deliverable is not a model but a measured trade-off: how
 much accuracy each optimisation costs or buys at 25 FPS, batch 1, on a given device.
@@ -15,20 +17,31 @@ numbers come from [`reports/`](reports). Rendered by `make demo`
 
 - **145 FPS end to end on an NVIDIA T4, detection and tracking included:** 6.9 ms per frame
   (p95 7.5 ms) for YOLO26n @ 1280 + ByteTrack in C++, 5.8× inside the 25 FPS budget
-  ([w10](reports/w10-cpp-tracking/results.md)).
+  ([w10](reports/w10-cpp-tracking/results.md)). Timed on 100 frames of a clip with about 30
+  objects in view; crowded frames cost more ([below](#speed-on-gpu-nvidia-t4)).
 - **3.5× faster than the Python TensorRT pipeline at the same accuracy:** a C++ runtime
   (CUDA letterbox kernel, TensorRT FP16, NMS, ByteTrack) gives HOTA 46.8 against 46.7,
   going from 23.8 ms to 6.9 ms per frame.
 - **Fine-tuning on drone images is the first-order gain:** mAP50-95 goes from 4.1
-  (COCO weights, zero-shot) to 19.1 on VisDrone-DET test-dev
+  (COCO weights, zero-shot) to 19.1 on VisDrone-DET test-dev, on the six classes COCO can name
   ([w3](reports/w3-vs-zero-shot/results.md)).
 - **Small objects are won with resolution:** 640 → 1280 lifts mAP from 14.2 to 22.5 and
   doubles AP_small. Training at 1280 beats SAHI-style tiling at 640, and costs less latency
   ([w4](reports/w4-resolution/results.md), [w5](reports/w5-sahi/results.md)).
 - **It transfers to another dataset:** on UAVDT, never used for training, the
-  VisDrone-trained detector nearly doubles the COCO baseline (30.3 vs 15.9 mAP). Its
-  failure modes are measured by attribute: high altitude (9.1) and fog (11.4)
-  ([w11](reports/w11-uavdt-transfer/results.md)).
+  VisDrone-trained detector scores 28.4 mAP against 15.9 for COCO weights at the same 640
+  input, and 30.3 at 1280 ([w11](reports/w11-uavdt-transfer/results.md)).
+- **Its limits are measured too:** mAP falls to 9.1 at high altitude and 11.4 in fog on UAVDT,
+  and strong motion blur erases the whole benefit of the 1280 input
+  ([w11](reports/w11-degradations/results.md)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/tradeoff-dark.png">
+  <img alt="Accuracy against latency per device: raising the input from 640 to 1280 lifts mAP from 14.2 to 22.5; the 1280 model fits the 40 ms budget on the T4 and on the M3 GPU, not on the CPU, where only the 640 inputs do." src="docs/tradeoff-light.png">
+</picture>
+
+<sub>Every point is a tracked run (`make figure`). Filled: plain YOLO26n at each input size.
+Hollow: P2 head, or 2x2 tiling of the 640 model.</sub>
 
 ## What I built
 
@@ -38,7 +51,7 @@ numbers come from [`reports/`](reports). Rendered by `make demo`
 | Tracking | ByteTrack with a Kalman filter written from scratch, checked against Ultralytics; tracker thresholds tuned on sequences held out from both training and test; hybrid keyframe mode for CPU |
 | Deployment | ONNX Runtime, TensorRT FP16 / INT8 (PTQ), a C++ runtime with a CUDA preprocessing kernel and ByteTrack ported to C++ (pybind11), tested equal to the Python reference |
 | Evaluation | COCO mAP and TrackEval (HOTA, MOTA, IDF1); per-stage latency, device-synchronised, with the device, runtime versions and power state recorded |
-| Infrastructure | Every number from a tracked run (config, commit + diff, seed, environment); remote training and benchmarks on Kaggle's free T4s driven from the CLI; locked environment shared by macOS (MPS) and Linux (CUDA); 88 offline tests |
+| Infrastructure | Every number from a tracked run (config, commit + diff, seed, environment); remote training and benchmarks on Kaggle's free T4s driven from the CLI; locked environment shared by macOS (MPS) and Linux (CUDA); 126 tests run without any dataset, on Linux and macOS in CI |
 
 ```mermaid
 flowchart LR
@@ -58,7 +71,8 @@ flowchart LR
   val, which selects the checkpoint. Tracking is scored on the MOT sequences whose source
   video gave no training image, from a committed list.
 - **No hand-typed results:** the tables are generated from `reports/*/results.json`, and
-  each row names the tracked run (`runs/<id>/run.json`) that produced it.
+  each row names the tracked run (`runs/<id>/run.json`) that produced it. The headline numbers
+  above are recomputed from those files by a test ([`test_reports.py`](tests/test_reports.py)).
 - **Latency with context:** batch 1, images pre-decoded, a device sync after each stage.
   Each figure carries its device, its torch / ONNX Runtime / TensorRT versions and its
   power state; a throttled Mac is refused.
@@ -131,9 +145,9 @@ stated, detection only unless stated.
 ### Speed on GPU (NVIDIA T4)
 
 - **TensorRT FP16 is free accuracy-wise and halves inference; INT8 is not worth it here.**
-  TensorRT FP16 matches torch FP32 exactly and runs the network 2.0-2.4x faster (640:
-  8.4 → 3.5 ms; 1280: 12.1 → 6.2 ms). INT8 post-training quantisation adds under 10 %
-  speed for -1.4 / -1.9 mAP ([w8-tensorrt](reports/w8-tensorrt/results.md)).
+  TensorRT FP16 gives the same mAP as torch FP32 to the decimal and runs the network 1.9-2.4x
+  faster (640: 8.4 → 3.5 ms; 1280: 12.1 → 6.2 ms). INT8 post-training quantisation adds under
+  10 % speed for -1.4 / -1.9 mAP ([w8-tensorrt](reports/w8-tensorrt/results.md)).
 - **Then NMS was the bottleneck, and moving it to the host fixed it.** On the GPU, NMS took
   13.8-17.7 ms, more than the network. Copying the raw output to the CPU first cuts it to
   4.6-6.2 ms with identical detections: end to end, TensorRT FP16 runs n at 640 in 10.6 ms
@@ -161,6 +175,18 @@ stated, detection only unless stated.
   14.2 to 2.9 ms at 640, p95 from 40.7 to 7.5 ms; the tracker itself from 3.8 to 0.2 ms
   ([w10-cpp-tracking](reports/w10-cpp-tracking/results.md)).
 
+- **Crowded frames: C++ postprocessing 4x faster, on the host CPU.** Timing the host stages on
+  synthetic frames showed where a crowd hurts: at 1280, NMS over 3500 candidates brought the
+  stage from 0.3 to 5.1 ms. Written without a branch per box, that loop is vectorised by the
+  compiler: 1.2 ms, same boxes bit for bit. The host letterbox, slower than OpenCV's in the
+  first C++ version, is 1.7-1.8x faster with SSE / NEON: ahead of OpenCV's bit-exact resize,
+  still 11-34 % behind its default one, which rounds more coarsely. Measured on an Intel Xeon at
+  2.30 GHz ([host-stages](reports/host-stages/results.md)); the T4 figures predate this change.
+- **What the headline does not cover.** The end-to-end figures are timed on one sparse clip.
+  On the M3 Pro, the same model drops from 45 FPS there to 24 FPS, under the budget, on a
+  street with 345 detections per frame ([DECISIONS.md](DECISIONS.md#demo-video-week-12)). A
+  crowded clip has not been timed on the T4 yet.
+
 ### Robustness
 
 - **The detectors transfer to UAVDT, except from high up and in fog.** On UAVDT test
@@ -168,6 +194,14 @@ stated, detection only unless stated.
   YOLO26n, 28.4 for the VisDrone model at 640 and 30.3 at 1280. By attribute, the 1280
   model reaches 47.0 at low altitude but 9.1 at high altitude, and 43.8 at night but 11.4
   in fog ([w11-uavdt-transfer](reports/w11-uavdt-transfer/results.md)).
+- **The 1280 model loses more than the 640 one when the frame loses detail.** On degraded
+  copies of VisDrone-DET test-dev, a 5 px motion blur costs it 19 % of its mAP against 3 %, and
+  JPEG at quality 10 costs 51 % against 24 %. At 11 px of blur its lead is gone (9.0 vs 8.8),
+  and at 21 px it is the worse of the two (2.3 vs 2.6). A likely reason: a 1280 input lives on
+  fine detail, which blur and compression destroy first, while shrinking to 640 already averages
+  it away. Darkness is different: at a tenth of the exposure, 1280 keeps 10.6 mAP against 5.5.
+  Neither model was trained on degraded frames
+  ([w11-degradations](reports/w11-degradations/results.md)).
 
 ## Roadmap
 
@@ -177,8 +211,9 @@ stated, detection only unless stated.
 | 3–5 | fine-tuning on VisDrone-DET: resolution, P2 head, SAHI, copy-paste → reference detector frozen | done |
 | 6–7 | ByteTrack on VisDrone-MOT (TrackEval), Kalman filter from scratch, keyframe mode, hardware decision | done |
 | 8–10 | TensorRT FP16 / INT8, NMS placement, C++ runtime, CUDA preprocessing, ByteTrack in C++ | done |
-| 11 | robustness: VisDrone → UAVDT transfer by attribute, synthetic degradations | in progress |
-| 12 | demo video, write-up | demo done |
+| 11 | robustness: VisDrone → UAVDT transfer by attribute, synthetic degradations | done |
+| 12 | demo video, write-up | done |
+| next | camera-motion compensation for ByteTrack (`track/motion.py`) | written and tested on synthetic scenes, off by default, **not yet measured on VisDrone** (`make w12-camera-motion-tune`) |
 
 ## Full results
 
@@ -218,6 +253,21 @@ its tracked run. Methodology: [DECISIONS.md](DECISIONS.md).
 
 | Model | Backend | Device | Versions | Pre | Infer | Post | Total median | Total p95 | FPS (median) | ≥ budget |
 |---|---|---|---|---|---|---|---|---|---|---|
+
+#### host-stages ([full report](reports/host-stages/results.md))
+
+Median CPU time per call in ms, one thread, on Intel(R) Xeon(R) Processor @ 2.30GHz (GNU 13.3.0, OpenCV 5.0.0), run `20261223-221514-host-stages-bda85b`:
+
+| Stage | Case | Plain loops | Vectorised | Speed-up | OpenCV exact | OpenCV default |
+|---|---|---|---|---|---|---|
+| letterbox | 1360x765 to 640 | 2.04 | 1.11 | 1.8x | 1.68 | 0.83 |
+| letterbox | 1360x765 to 1280 | 4.62 | 2.66 | 1.7x | 3.68 | 2.39 |
+| letterbox | 1920x1080 to 640 | 1.29 | 0.72 | 1.8x | 1.33 | 0.61 |
+| letterbox | 1920x1080 to 1280 | 6.39 | 3.54 | 1.8x | 4.93 | 2.92 |
+| postprocess | 640, 30 objects (300 candidates) | 0.13 | 0.09 | 1.4x |  |  |
+| postprocess | 640, 350 objects (3500 candidates) | 5.02 | 1.08 | 4.6x |  |  |
+| postprocess | 1280, 30 objects (300 candidates) | 0.26 | 0.23 | 1.1x |  |  |
+| postprocess | 1280, 350 objects (3500 candidates) | 5.14 | 1.23 | 4.2x |  |  |
 
 #### w10-cpp-tracking ([full report](reports/w10-cpp-tracking/results.md))
 
@@ -511,13 +561,14 @@ src/aerotrack/
   data/       download, per-dataset converters, ignore rule, class maps, visualisation
   inference.py  Detector (torch | onnxruntime | tensorrt | cpp): one pipeline for accuracy and latency
   eval/       detection (COCO), latency, tracking (TrackEval), harnesses, reports
-  track/      Kalman filter (from scratch), ByteTrack, TrackingPipeline (keyframe mode)
+  track/      Kalman filter (from scratch), ByteTrack, camera motion, TrackingPipeline (keyframe mode)
   train.py    Ultralytics training with masked ignored regions, as a tracked run
   remote/     Kaggle launcher (push, status, pull, data mirror)
   demo.py     export for the demo video
 cpp/          C++ runtime: CUDA letterbox, TensorRT, NMS, ByteTrack (pybind11 module)
 demo/         Remotion project rendering the demo video
 reports/      generated reports, one per experiment
+docs/         accuracy / latency figure, drawn from reports/
 ```
 
 ## Reproduce
@@ -531,14 +582,15 @@ make data-min     # VisDrone-DET (~2 GB): enough for the two commands below
 make smoke        # ~1 min: short training + evaluation on 100 images, local device
 make baseline     # zero-shot COCO YOLO on VisDrone-DET val, accuracy + latency
 make data         # everything: + VisDrone-MOT, UAVDT, visualisations, TrackEval checks
-make test
+make test         # no dataset needed
+make bench-host   # C++ letterbox and NMS on this machine's CPU, no dataset needed
 make demo         # demo video: tracked export + Remotion render -> demo/out/ (needs Node)
 ```
 
 Each week's evaluation runs on test-dev after its training runs are pulled, then
 regenerates the README tables: `make w3-eval`, `w4-eval`, `w4-p2-eval`, `w5-sahi-eval`,
 `w5-cp-eval`, `w6-track-eval`, `w6-track-tune`, `w6-track-tuned-eval`, `w6-keyframe-eval`,
-`w11-transfer-eval`, `w11-degrade-eval`.
+`w11-transfer-eval`, `w11-degrade-eval`, `w12-camera-motion-tune`, `w12-camera-motion-eval`.
 
 <details>
 <summary><b>Training and GPU benchmarks on Kaggle or a CUDA box</b></summary>

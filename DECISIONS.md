@@ -655,3 +655,57 @@ budget, as measured. The closing slide's T4 numbers are the week 10 ones, labell
 Mac (macOS 26, `icu_util.cc: Check failed`); `demo/remotion.config.ts` uses the installed
 Google Chrome when present. Frames and renders stay out of git (VisDrone images,
 non-commercial licence); the MP4 is attached to the README through GitHub's uploads.
+
+## Synthetic degradations (week 11)
+
+**Applied to the source frame, in source pixels, before the letterbox.** That is where a camera
+or a link degrades it, and every model then sees the same frame. A consequence to keep in mind
+when reading the table: an 11 px blur on a 1360 px wide frame is about 5 px at a 640 input and
+10 px at 1280.
+
+**Measured (`reports/w11-degradations/`, VisDrone-DET test-dev).** The advantage of the 1280
+input depends on detail being there: 22.5 vs 14.2 mAP on clean frames, 9.0 vs 8.8 at 11 px of
+blur, 2.3 vs 2.6 at 21 px. JPEG at quality 10 brings it from 8.4 points to 0.4. Noise costs both
+about as much (-79 / -70 % at sigma 30); low light costs the 1280 model less. Differences of a
+tenth of a point (the 640 model scores 12.8 at quality 50 and 12.9 at quality 20) are not
+interpreted: one run, no confidence interval. The obvious remedy, degraded copies in the
+training augmentation, has not been tried.
+
+## Host stages vectorised (December 2026)
+
+**Plain loops kept as the reference.** `letterbox` and `postprocess` take `scalar=True`, which
+runs the loops they replaced; the vectorised code must equal them byte for byte
+(`tests/test_cpp.py`), so accuracy measured before the change still holds. The resize pairs the
+two taps of each channel and multiplies them in one instruction (SSE4.1 `pmaddwd`, NEON
+`vmlal`), and writes straight into the padded output. In NMS, the branch skipping boxes already
+suppressed was the cost: mispredicted on crowded frames, and blocking vectorisation.
+*Rejected:* linking OpenCV into the runtime (a dependency for one function, and its default
+resize differs between builds); compiler vector extensions (tried first: GCC 13 made the resize
+slower than the plain loop); several threads (cores the rest of the system would lose on a
+board); vectorising the best-class scan (tried: about 0.1 ms, not worth the code).
+
+**`-march=native`, `-ffp-contract=off`.** The module is always compiled on the machine that runs
+it, so it can use that CPU. Fused multiply-adds are turned off: they would round the resize taps
+and the Kalman filter differently from one CPU to the next.
+
+**CPU time, not wall time, for this benchmark.** `aerotrack bench-host` compares implementations
+of single-threaded functions; CPU time is not inflated by whatever else the machine runs.
+Pipeline latencies stay wall-clock.
+
+## Camera-motion compensation (December 2026)
+
+**Why.** The Kalman filter predicts in image coordinates, as if the camera stood still. On a
+drone it does not: a pan moves every box at once, and a small box displaced by its own width has
+no overlap left with its prediction.
+
+**What.** `track/motion.py` estimates the similarity between consecutive frames (sparse
+Lucas-Kanade on corners, RANSAC), and ByteTrack applies it to every track's state and covariance
+after the prediction. Method and settings are BoT-SORT's, taken as published. When fewer than 12
+corners agree, the frame counts as unmoved. *Rejected:* a homography (more freedom to fit moving
+objects); estimating the motion from the detections (needs the association it is meant to help).
+
+**Status: not measured on VisDrone.** On synthetic flights with exact detections it removes the
+identity changes caused by camera jerks (`tests/test_motion.py`); that says it works as designed,
+not that it helps on real sequences. Off by default, Python tracker only: the C++ port is worth
+writing only if the gain is there. To measure: `make w12-camera-motion-tune` (tuning sequences);
+then, if it helps, `make w12-camera-motion-eval` once on test-dev.

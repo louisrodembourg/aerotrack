@@ -1,0 +1,199 @@
+{
+  "name": "host-stages",
+  "kind": "host",
+  "config": {
+    "name": "host-stages",
+    "iters": 150,
+    "warmup": 30,
+    "opencv_threads": 1,
+    "seed": 0
+  },
+  "run_id": "20261223-221514-host-stages-bda85b",
+  "compiler": "GNU 13.3.0",
+  "opencv": "5.0.0",
+  "env": {
+    "platform": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "python": "3.12.3",
+    "torch": "2.14.1+cu130",
+    "torch_cuda": "13.0",
+    "ultralytics": "8.4.187",
+    "onnxruntime": "1.31.0",
+    "tensorrt": null,
+    "jetson_power_mode": null,
+    "macos_power": null,
+    "device": "cpu",
+    "device_name": "Intel(R) Xeon(R) Processor @ 2.30GHz"
+  },
+  "cases": [
+    {
+      "stage": "letterbox",
+      "case": "1360x765 to 640",
+      "ms": {
+        "plain": {
+          "median_ms": 2.0424664999999997,
+          "p95_ms": 2.1784965,
+          "min_ms": 1.4471
+        },
+        "vectorised": {
+          "median_ms": 1.1114685,
+          "p95_ms": 1.18901715,
+          "min_ms": 0.790539
+        },
+        "opencv_exact": {
+          "median_ms": 1.6769355,
+          "p95_ms": 1.8289689,
+          "min_ms": 1.344431
+        },
+        "opencv_linear": {
+          "median_ms": 0.8277035,
+          "p95_ms": 0.932098,
+          "min_ms": 0.625714
+        }
+      }
+    },
+    {
+      "stage": "letterbox",
+      "case": "1360x765 to 1280",
+      "ms": {
+        "plain": {
+          "median_ms": 4.620941999999999,
+          "p95_ms": 4.8839087,
+          "min_ms": 3.239452
+        },
+        "vectorised": {
+          "median_ms": 2.6556185,
+          "p95_ms": 2.8749464,
+          "min_ms": 1.45512
+        },
+        "opencv_exact": {
+          "median_ms": 3.6794365,
+          "p95_ms": 4.083905,
+          "min_ms": 3.226991
+        },
+        "opencv_linear": {
+          "median_ms": 2.394664,
+          "p95_ms": 2.7016219,
+          "min_ms": 1.890058
+        }
+      }
+    },
+    {
+      "stage": "letterbox",
+      "case": "1920x1080 to 640",
+      "ms": {
+        "plain": {
+          "median_ms": 1.285777,
+          "p95_ms": 2.273384,
+          "min_ms": 1.003956
+        },
+        "vectorised": {
+          "median_ms": 0.7227254999999999,
+          "p95_ms": 1.2190786,
+          "min_ms": 0.574462
+        },
+        "opencv_exact": {
+          "median_ms": 1.3282205,
+          "p95_ms": 1.7392690999999998,
+          "min_ms": 1.180464
+        },
+        "opencv_linear": {
+          "median_ms": 0.6066944999999999,
+          "p95_ms": 0.97258295,
+          "min_ms": 0.467552
+        }
+      }
+    },
+    {
+      "stage": "letterbox",
+      "case": "1920x1080 to 1280",
+      "ms": {
+        "plain": {
+          "median_ms": 6.3868670000000005,
+          "p95_ms": 6.94313225,
+          "min_ms": 4.900877
+        },
+        "vectorised": {
+          "median_ms": 3.544794,
+          "p95_ms": 3.93569235,
+          "min_ms": 2.986693
+        },
+        "opencv_exact": {
+          "median_ms": 4.930199,
+          "p95_ms": 5.600813149999999,
+          "min_ms": 4.242021
+        },
+        "opencv_linear": {
+          "median_ms": 2.9206695,
+          "p95_ms": 3.4533202499999995,
+          "min_ms": 2.328855
+        }
+      }
+    },
+    {
+      "stage": "postprocess",
+      "ms": {
+        "plain": {
+          "median_ms": 0.12558799999999998,
+          "p95_ms": 0.17658895,
+          "min_ms": 0.111677
+        },
+        "vectorised": {
+          "median_ms": 0.087344,
+          "p95_ms": 0.13734674999999996,
+          "min_ms": 0.079729
+        }
+      },
+      "case": "640, 30 objects (300 candidates)"
+    },
+    {
+      "stage": "postprocess",
+      "ms": {
+        "plain": {
+          "median_ms": 5.0216864999999995,
+          "p95_ms": 5.72526055,
+          "min_ms": 3.886349
+        },
+        "vectorised": {
+          "median_ms": 1.082366,
+          "p95_ms": 1.1782316499999999,
+          "min_ms": 0.867373
+        }
+      },
+      "case": "640, 350 objects (3500 candidates)"
+    },
+    {
+      "stage": "postprocess",
+      "ms": {
+        "plain": {
+          "median_ms": 0.25733150000000005,
+          "p95_ms": 0.3918403,
+          "min_ms": 0.220736
+        },
+        "vectorised": {
+          "median_ms": 0.2273675,
+          "p95_ms": 0.3514271,
+          "min_ms": 0.194767
+        }
+      },
+      "case": "1280, 30 objects (300 candidates)"
+    },
+    {
+      "stage": "postprocess",
+      "ms": {
+        "plain": {
+          "median_ms": 5.1363579999999995,
+          "p95_ms": 6.087746999999999,
+          "min_ms": 4.103146
+        },
+        "vectorised": {
+          "median_ms": 1.2338145,
+          "p95_ms": 1.3597740999999999,
+          "min_ms": 1.039715
+        }
+      },
+      "case": "1280, 350 objects (3500 candidates)"
+    }
+  ]
+}
