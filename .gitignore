@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 .pytest_cache/
 .ruff_cache/
+.coverage
 .mypy_cache/
 
 # Datasets (raw + processed, ~18 GB)
