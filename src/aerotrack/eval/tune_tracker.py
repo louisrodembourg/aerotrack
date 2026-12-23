@@ -1,7 +1,8 @@
 """Tracker threshold search on MOT sequences the detector never saw.
 
 The detector runs once per model over the tuning sequences and its detections are kept in
-memory (down to the lowest threshold of the grid); every grid point then only replays
+memory (down to the lowest threshold of the grid), with the camera motion between frames if
+the grid tries it; every grid point then only replays
 the tracker and TrackEval, which is what makes a grid affordable. Sequences come from
 several splits (MOT train and val), gathered into one temporary benchmark of symlinks so
 TrackEval scores them as one set. Selection is on mean HOTA over classes; test-dev is
@@ -36,6 +37,7 @@ from aerotrack.experiments import find_train_run, start_run
 from aerotrack.inference import Detector
 from aerotrack.paths import REPO_ROOT
 from aerotrack.runtime import resolve_device, seed_everything
+from aerotrack.track.motion import CameraMotion
 from aerotrack.track.pipeline import TrackingPipeline
 
 
@@ -69,6 +71,12 @@ def grid(space: dict) -> list[dict]:
     return points
 
 
+def _replay(warps: list[np.ndarray]):
+    """The cached camera motions of a sequence, one per call, as `CameraMotion` gave them."""
+    it = iter(warps)
+    return lambda _img: next(it)
+
+
 def tune_model(model: dict, cfg: dict) -> dict:
     det_cfg = {**cfg["detection"], **{k: model[k] for k in (*cfg["detection"], *TILING) if k in model}}
     device = resolve_device(cfg.get("device", "auto"))
@@ -87,11 +95,13 @@ def tune_model(model: dict, cfg: dict) -> dict:
                        max_det=det_cfg["max_det"])
         keep = [i for i, n in det.names.items() if n in classes]
         class_ids = {i: det.names[i] for i in sorted(keep)}
-        cache = {}
+        cache, warps = {}, {}
         for _, s in seqs:
             print(f"[{name}] detecting {s['name']} ({s['length']} frames)", flush=True)
             cache[s["name"]] = [d[np.isin(d[:, 5].astype(int), keep)]
                                 for d in map(det, read_frames(s["frames"]))]
+            if any(p.get("camera_motion") for p in points):
+                warps[s["name"]] = list(map(CameraMotion(), read_frames(s["frames"])))
 
         tmp = Path(tempfile.mkdtemp(prefix="aerotrack-tune-"))
         trials = []
@@ -99,12 +109,13 @@ def tune_model(model: dict, cfg: dict) -> dict:
             bench = gather_benchmark(seqs, classes, tmp / "gt")
             for k, p in enumerate(points, 1):
                 tracker_cfg = {**cfg["tracker"], **p}
-                params = {kk: v for kk, v in tracker_cfg.items() if kk != "type"}
+                params = {kk: v for kk, v in tracker_cfg.items() if kk not in ("type", "camera_motion")}
                 out = tmp / f"trial{k}"
                 for split_dir, s in seqs:
                     # Cached detections replayed through the same loop as the evaluation.
                     make = partial(TRACKERS[tracker_cfg["type"]], **params)
-                    pipe = TrackingPipeline(lambda d: d, make, set(keep))
+                    motion = partial(_replay, warps[s["name"]]) if p.get("camera_motion") else None
+                    pipe = TrackingPipeline(lambda d: d, make, set(keep), make_motion=motion)
                     rows = track_sequence(cache[s["name"]], pipe)
                     write_tracks(rows, s, split_dir / "ignore" / f"{s['name']}.txt",
                                  class_ids, out)

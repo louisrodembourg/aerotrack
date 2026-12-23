@@ -1,7 +1,7 @@
 """ByteTrack (Zhang et al., ECCV 2022) on top of aerotrack.track.kalman.
 
 Per frame:
-  1. Kalman-predict every tracked and lost track.
+  1. Kalman-predict every tracked and lost track (and, when given, apply the camera motion).
   2. Match high-score detections (>= high) to them on IoU, the cost fused with the
      detection score (1 - IoU * score), Hungarian assignment, cost <= match_thresh.
   3. Match low-score detections (low < score < high) to the still-unmatched TRACKED
@@ -95,17 +95,9 @@ class ByteTrack:
         iou = iou_matrix(np.array([t.xyxy for t in tracks]).reshape(-1, 4), dets[:, :4])
         return 1 - (iou * dets[None, :, 4] if fuse and iou.size else iou)
 
-    # -- one frame --------------------------------------------------------------------
-    def update(self, dets: np.ndarray) -> np.ndarray:
-        """dets (N, 6): x1, y1, x2, y2, score, class. Returns the active tracks as
-        (M, 7): x1, y1, x2, y2 (Kalman-corrected), track id, score, class."""
-        self.frame_id += 1
-        dets = np.asarray(dets, dtype=np.float64).reshape(-1, 6)
-        valid = (dets[:, 2] > dets[:, 0]) & (dets[:, 3] > dets[:, 1])
-        high = dets[valid & (dets[:, 4] >= self.high)]
-        low = dets[valid & (dets[:, 4] > self.low) & (dets[:, 4] < self.high)]
-
-        unconfirmed = [t for t in self.tracked if not t.activated]
+    def _predict(self, warp: np.ndarray | None) -> list[Track]:
+        """Advance every confirmed and lost track by one frame, then move all tracks into the
+        current frame's pixels when the camera moved (`warp`, track.motion). Returns them."""
         pool = [t for t in self.tracked if t.activated] + self.lost
         if pool:
             mean = np.array([t.mean for t in pool])
@@ -113,6 +105,26 @@ class ByteTrack:
             mean, cov = self.kf.predict(mean, np.array([t.cov for t in pool]))
             for t, m, c in zip(pool, mean, cov, strict=True):
                 t.mean, t.cov = m, c
+        if warp is not None and (moved := pool + [t for t in self.tracked if not t.activated]):
+            mean, cov = self.kf.warp(np.array([t.mean for t in moved]),
+                                     np.array([t.cov for t in moved]), warp)
+            for t, m, c in zip(moved, mean, cov, strict=True):
+                t.mean, t.cov = m, c
+        return pool
+
+    # -- one frame --------------------------------------------------------------------
+    def update(self, dets: np.ndarray, warp: np.ndarray | None = None) -> np.ndarray:
+        """dets (N, 6): x1, y1, x2, y2, score, class. Returns the active tracks as
+        (M, 7): x1, y1, x2, y2 (Kalman-corrected), track id, score, class. `warp` (2 x 3): how
+        the camera moved since the previous frame; None is plain ByteTrack."""
+        self.frame_id += 1
+        dets = np.asarray(dets, dtype=np.float64).reshape(-1, 6)
+        valid = (dets[:, 2] > dets[:, 0]) & (dets[:, 3] > dets[:, 1])
+        high = dets[valid & (dets[:, 4] >= self.high)]
+        low = dets[valid & (dets[:, 4] > self.low) & (dets[:, 4] < self.high)]
+
+        unconfirmed = [t for t in self.tracked if not t.activated]
+        pool = self._predict(warp)
 
         updated, refound, lost, removed = [], [], [], []
 
@@ -157,18 +169,12 @@ class ByteTrack:
         return np.array([[*t.xyxy, t.track_id, t.score, t.cls]
                          for t in self.tracked if t.activated]).reshape(-1, 7)
 
-    def predict_only(self) -> np.ndarray:
+    def predict_only(self, warp: np.ndarray | None = None) -> np.ndarray:
         """A frame without detections (hybrid keyframe mode): every track is carried one
         frame forward by its Kalman prediction and reported there; no track changes
         state, and the frame still counts towards the lost-track buffer."""
         self.frame_id += 1
-        pool = [t for t in self.tracked if t.activated] + self.lost
-        if pool:
-            mean = np.array([t.mean for t in pool])
-            mean[[i for i, t in enumerate(pool) if t.state != TRACKED], 7] = 0
-            mean, cov = self.kf.predict(mean, np.array([t.cov for t in pool]))
-            for t, m, c in zip(pool, mean, cov, strict=True):
-                t.mean, t.cov = m, c
+        self._predict(warp)
         return np.array([[*t.xyxy, t.track_id, t.score, t.cls]
                          for t in self.tracked if t.activated]).reshape(-1, 7)
 

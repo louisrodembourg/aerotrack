@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import cv2
@@ -32,6 +33,7 @@ from aerotrack.inference import STAGES, Detector
 from aerotrack.paths import REPO_ROOT
 from aerotrack.runtime import environment_info, resolve_device, seed_everything
 from aerotrack.track.bytetrack import ByteTrack
+from aerotrack.track.motion import CameraMotion
 from aerotrack.track.pipeline import KINDS, TrackingPipeline
 
 TRACKERS = {"bytetrack": ByteTrack}
@@ -47,6 +49,15 @@ def make_tracker_factory(cfg: dict):
     return lambda: TRACKERS[cfg["type"]](**params)
 
 
+def make_motion_factory(cfg: dict, trk_cfg: dict):
+    """`camera_motion: true` (or its settings) in a model or in the config; off by default."""
+    if not (motion := cfg.get("camera_motion")):
+        return None
+    if trk_cfg["type"] == "bytetrack-cpp":
+        raise SystemExit("camera_motion: only the Python ByteTrack takes a camera motion")
+    return partial(CameraMotion, **(motion if isinstance(motion, dict) else {}))
+
+
 def _engine(model: dict, backend: str) -> dict:
     """Engine options of a TensorRT-backed detector (tensorrt, cpp)."""
     return {"precision": model.get("precision", "fp16")} if backend in ("tensorrt", "cpp") else {}
@@ -58,6 +69,7 @@ def evaluate_tracking_model(model: dict, cfg: dict, split_dir: Path, budget: flo
     tiling = {k: det_cfg[k] for k in TILING if k in det_cfg}
     trk_cfg = {**cfg["tracker"], **model.get("tracker", {})}
     make_tracker = make_tracker_factory(trk_cfg)
+    make_motion = make_motion_factory({**cfg, **model}, trk_cfg)
     device = resolve_device(cfg.get("device", "auto"))
     train = find_train_run(model["run"])
     weights = train["summary"]["weights"]
@@ -99,7 +111,7 @@ def evaluate_tracking_model(model: dict, cfg: dict, split_dir: Path, budget: flo
                 print(f"[{name}] {seq['name']} ({k}/{len(seqs)}, {seq['length']} frames)",
                       flush=True)
                 pipe = TrackingPipeline(detector, make_tracker, keep, interval,
-                                        light_detector("torch", device))
+                                        light_detector("torch", device), make_motion)
                 rows = track_sequence(read_frames(seq["frames"]), pipe)
                 write_tracks(rows, seq, split_dir / "ignore" / f"{seq['name']}.txt", class_ids,
                              tmp)
@@ -122,7 +134,8 @@ def evaluate_tracking_model(model: dict, cfg: dict, split_dir: Path, budget: flo
                "classes": classes,
                "split": str(split_dir.relative_to(REPO_ROOT)) if split_dir.is_relative_to(REPO_ROOT)
                else str(split_dir), "imgsz": det_cfg["imgsz"], "conf": det_cfg["conf"],
-               "tracker": trk_cfg, "runtime": detector.runtime,
+               "tracker": trk_cfg if make_motion is None else {**trk_cfg, "camera_motion": True},
+               "runtime": detector.runtime,
                "keyframe": {"interval": interval, "light": kf.get("light")} if interval > 1 else None}
         run.log({k: v for k, v in scores["unseen"].items() if k != "per_class"})
         result = {"model": name, "weights": str(weights), "run_id": run.id,
@@ -141,7 +154,7 @@ def evaluate_tracking_model(model: dict, cfg: dict, split_dir: Path, budget: flo
                              **_engine(model, backend))
                 print(f"[{name}] end-to-end latency backend={backend} device={bdev}", flush=True)
                 pipe = TrackingPipeline(d, make_tracker, keep, interval,
-                                        light_detector(backend, bdev))
+                                        light_detector(backend, bdev), make_motion)
                 samples = timed_tracking(pipe, frames, lat_cfg["warmup"], lat_cfg["iters"])
                 lat = summarize(samples, (*STAGES, "tracking"))
                 # Uneven frame costs (keyframe mode): the budget is a throughput, judged on

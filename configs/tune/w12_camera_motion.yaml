@@ -1,0 +1,27 @@
+# Camera-motion compensation (aerotrack.track.motion) with and without, around the week 6
+# thresholds, on the MOT sequences whose video the detectors never saw (never test-dev). Its
+# own settings are BoT-SORT's, not searched. Report: reports/w12-camera-motion-tuning/.
+#   uv run aerotrack tune-tracker configs/tune/w12_camera_motion.yaml
+name: w12-camera-motion-tuning
+seed: 0
+device: auto
+dataset:
+  mot: visdrone_mot
+  splits: [train, val]
+models:
+  - {run: visdrone-yolo26n-640, imgsz: 640}
+  - {run: visdrone-yolo26n-1280, imgsz: 1280}
+detection:
+  imgsz: 640
+  conf: 0.05
+  iou: 0.7
+  max_det: 500
+tracker:
+  type: bytetrack
+  buffer: 30
+grid:
+  high: [0.5]
+  new_offset: [0.0, 0.1]
+  low: [0.05, 0.1]
+  match: [0.9]
+  camera_motion: [false, true]
